@@ -26,12 +26,12 @@ return [
 
 
             'read' => [
-                'host' => [env('DB_READ_HOST', '172.25.0.12')],
+                'host' => [env('DB_READ_HOST', 'db_replica')],
             ],
 
 
             'write' => [
-                'host' => [env('DB_WRITE_HOST', '172.25.0.10')],
+                'host' => [env('DB_WRITE_HOST', 'db')],
             ],
 
 
@@ -49,6 +49,10 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                PDO::ATTR_TIMEOUT => (int) env('DB_CONNECT_TIMEOUT', 5),
+                (PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
+            ]) : [],
         ],
 
         'mariadb' => [

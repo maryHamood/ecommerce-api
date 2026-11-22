@@ -1,0 +1,19 @@
+services:
+  mysql-test:
+    image: mysql:8.0
+    container_name: ecommerce_mysql_test
+    environment:
+      MYSQL_DATABASE: ecommerce_test
+      MYSQL_USER: ecommerce_test
+      MYSQL_PASSWORD: ecommerce_test
+      MYSQL_ROOT_PASSWORD: ecommerce_test
+    ports:
+      - "3310:3306"
+    command: --max-connections=200 --skip-name-resolve
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uecommerce_test", "-pecommerce_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 20

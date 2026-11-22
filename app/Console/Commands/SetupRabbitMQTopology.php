@@ -19,12 +19,33 @@ class SetupRabbitMQTopology extends Command
         $connection = null;
         $channel = null;
 
+        $maxAttempts = 12;
+        $retryDelaySeconds = 2;
+
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            try {
+                $config = Config::get('queue.connections.rabbitmq');
+
+                $connection = ConnectionFactory::make($config);
+                $channel = $connection->channel();
+
+                break;
+            } catch (Throwable $e) {
+                $this->warn(
+                    "RabbitMQ is not ready (attempt {$attempt}/{$maxAttempts}). "
+                    . $e->getMessage()
+                );
+
+                if ($attempt === $maxAttempts) {
+                    $this->error('RabbitMQ topology setup failed after limited retries.');
+                    return self::FAILURE;
+                }
+
+                usleep($retryDelaySeconds * 1_000_000);
+            }
+        }
+
         try {
-            $config = Config::get('queue.connections.rabbitmq');
-
-            $connection = ConnectionFactory::make($config);
-            $channel = $connection->channel();
-
             $channel->exchange_declare(
                 'ecommerce.events',
                 'topic',

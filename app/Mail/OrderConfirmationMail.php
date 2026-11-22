@@ -12,7 +12,8 @@ class OrderConfirmationMail extends Mailable
     use Queueable, SerializesModels;
 
     public function __construct(
-        public Order $order
+        public Order $order,
+        public string $eventId = ''
     ) {
     }
 
@@ -20,6 +21,11 @@ class OrderConfirmationMail extends Mailable
     {
         return $this
             ->subject('Order Confirmation #' . $this->order->id)
+            ->withSymfonyMessage(function ($message) {
+                if ($this->eventId !== '') {
+                    $message->getHeaders()->addTextHeader('X-Event-ID', $this->eventId);
+                }
+            })
             ->view('emails.orders.confirmation');
     }
 }

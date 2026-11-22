@@ -1,0 +1,310 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_app
+    restart: unless-stopped
+    ports:
+      - "8000:80"
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      db_replica:
+        condition: service_healthy
+      replication-setup:
+        condition: service_completed_successfully
+      inventory-service:
+        condition: service_started
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    networks:
+      - ecommerce_network
+
+  db:
+    image: mysql:8.0
+    command: sh -c "chmod 644 /etc/mysql/conf.d/replication.cnf && mysqld --skip-name-resolve"
+    container_name: ecommerce_db
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ecommerce_db
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    ports:
+      - "3307:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+      - ./docker/mysql/master/my.cnf:/etc/mysql/conf.d/replication.cnf
+    networks:
+      - ecommerce_network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  db_replica:
+    image: mysql:8.0
+    command: sh -c "chmod 644 /etc/mysql/conf.d/replication.cnf && mysqld --skip-name-resolve"
+    container_name: ecommerce_db_replica
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ecommerce_db
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    ports:
+      - "3308:3306"
+    volumes:
+      - db_replica_data:/var/lib/mysql
+      - ./docker/mysql/replica/my.cnf:/etc/mysql/conf.d/replication.cnf
+    networks:
+      - ecommerce_network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  replication-setup:
+    image: mysql:8.0
+    container_name: ecommerce_replication_setup
+    depends_on:
+      db:
+        condition: service_healthy
+      db_replica:
+        condition: service_healthy
+    environment:
+      DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - ./docker/mysql/setup-replication.sh:/setup.sh:ro
+    entrypoint: ["sh", "/setup.sh"]
+    restart: "no"
+    networks:
+      - ecommerce_network
+
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: ecommerce_phpmyadmin
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    environment:
+      PMA_HOST: db
+      PMA_USER: root
+      PMA_PASSWORD: ${DB_ROOT_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - ecommerce_network
+
+  replica-phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: ecommerce_replica_phpmyadmin
+    restart: unless-stopped
+    ports:
+      - "8082:80"
+    environment:
+      PMA_HOST: db_replica
+      PMA_USER: root
+      PMA_PASSWORD: ${DB_ROOT_PASSWORD}
+    depends_on:
+      db_replica:
+        condition: service_healthy
+    networks:
+      - ecommerce_network
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: inventory-service/Dockerfile
+    container_name: inventory_app
+    restart: unless-stopped
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+    environment:
+      - DB_HOST=inventory-db
+      - DB_USER=root
+      - DB_PASS=${INVENTORY_DB_PASSWORD}
+      - DB_NAME=inventory_db
+    networks:
+      - ecommerce_network
+
+  inventory-db:
+    image: mysql:8.0
+    command: --skip-name-resolve
+    container_name: inventory_db
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: inventory_db
+      MYSQL_ROOT_PASSWORD: ${INVENTORY_DB_PASSWORD}
+    volumes:
+      - inventory_data:/var/lib/mysql
+    networks:
+      ecommerce_network:
+        ipv4_address: 172.25.0.11
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${INVENTORY_DB_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  inventory-phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: inventory_phpmyadmin
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    environment:
+      PMA_HOST: inventory-db
+      PMA_USER: root
+      PMA_PASSWORD: ${INVENTORY_DB_PASSWORD}
+    depends_on:
+      - inventory-db
+    networks:
+      - ecommerce_network
+
+  redis:
+    image: redis:alpine
+    container_name: ecommerce_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - ecommerce_network
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: ecommerce_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: /
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - ecommerce_network
+
+  rabbitmq-topology-setup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_rabbitmq_topology_setup
+    working_dir: /var/www/html
+    command: ["php", "artisan", "rabbitmq:setup"]
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - ecommerce_network
+
+  rabbitmq-email-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_email_worker
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: ["php", "artisan", "rabbitmq:consume", "ecommerce.order.created.email"]
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      rabbitmq-topology-setup:
+        condition: service_completed_successfully
+    networks:
+      - ecommerce_network
+
+  rabbitmq-admin-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_admin_worker
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: ["php", "artisan", "rabbitmq:consume", "ecommerce.order.created.admin"]
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      rabbitmq-topology-setup:
+        condition: service_completed_successfully
+    networks:
+      - ecommerce_network
+
+  rabbitmq-customer-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_customer_worker
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: ["php", "artisan", "rabbitmq:consume", "ecommerce.order.status_changed.customer"]
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      rabbitmq-topology-setup:
+        condition: service_completed_successfully
+    networks:
+      - ecommerce_network
+
+  outbox-publisher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ecommerce_outbox_publisher
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command:
+      - /bin/sh
+      - -lc
+      - while true; do php artisan outbox:publish --limit=100 || true; sleep 2; done
+    volumes:
+      - .:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      rabbitmq-topology-setup:
+        condition: service_completed_successfully
+    networks:
+      - ecommerce_network
+
+networks:
+  ecommerce_network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
+
+volumes:
+  db_data:
+  db_replica_data:
+  inventory_data:
+  rabbitmq_data:

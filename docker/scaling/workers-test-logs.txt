@@ -1,0 +1,33 @@
+﻿worker3-1  | worker-3 is waiting for messages...
+worker3-1  | worker-3 processed message #2
+worker1-1  | worker-1 is waiting for messages...
+worker3-1  | worker-3 processed message #5
+worker1-1  | worker-1 processed message #1
+worker1-1  | worker-1 processed message #4
+worker1-1  | worker-1 processed message #7
+worker1-1  | worker-1 processed message #10
+worker3-1  | worker-3 processed message #8
+worker1-1  | worker-1 processed message #13
+worker3-1  | worker-3 processed message #11
+worker3-1  | worker-3 processed message #14
+worker1-1  | worker-1 processed message #16
+worker3-1  | worker-3 processed message #17
+worker3-1  | worker-3 processed message #20
+worker3-1  | worker-3 processed message #23
+worker1-1  | worker-1 processed message #19
+worker3-1  | worker-3 processed message #26
+worker1-1  | worker-1 processed message #22
+worker3-1  | worker-3 processed message #29
+worker1-1  | worker-1 processed message #25
+worker1-1  | worker-1 processed message #28
+worker2-1  | worker-2 is waiting for messages...
+worker2-1  | worker-2 processed message #3
+worker2-1  | worker-2 processed message #6
+worker2-1  | worker-2 processed message #9
+worker2-1  | worker-2 processed message #12
+worker2-1  | worker-2 processed message #15
+worker2-1  | worker-2 processed message #18
+worker2-1  | worker-2 processed message #21
+worker2-1  | worker-2 processed message #24
+worker2-1  | worker-2 processed message #27
+worker2-1  | worker-2 processed message #30

@@ -86,5 +86,5 @@ Route::prefix('v1')->group(function () {
     ])
         ->middleware('signed')
         ->name('verification.verify');
-
+////binlog_do_db = ecommerce_db
 });

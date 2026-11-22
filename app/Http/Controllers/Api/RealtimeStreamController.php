@@ -41,8 +41,17 @@ class RealtimeStreamController
             while (! connection_aborted()) {
                 // Read events in global ID order.
                 // Advance the cursor even for events this audience cannot see.
-                $events = RealtimeEvent::query()
-                    ->where('id', '>', $cursor)
+                $query = RealtimeEvent::query()
+                    ->where('id', '>', $cursor);
+
+                if ($audience === 'admin') {
+                    $query->where('event_type', 'order.created');
+                } else {
+                    $query->where('event_type', 'order.status_changed')
+                        ->where('user_id', $userId);
+                }
+
+                $events = $query
                     ->orderBy('id')
                     ->limit(100)
                     ->get();
@@ -52,22 +61,7 @@ class RealtimeStreamController
                         break 2;
                     }
 
-                    // Move past every scanned event to avoid rescanning it.
                     $cursor = (int) $event->id;
-
-                    // Admin receives order creation events only.
-                    if ($audience === 'admin') {
-                        $shouldSend = $event->event_type === 'order.created';
-                    } else {
-                        // Customer receives status changes for their own orders only.
-                        $shouldSend =
-                            $event->event_type === 'order.status_changed'
-                            && (int) $event->user_id === $userId;
-                    }
-
-                    if (! $shouldSend) {
-                        continue;
-                    }
 
                     $data = [
                         'event_id' => $event->event_id,
@@ -102,7 +96,7 @@ class RealtimeStreamController
                     $lastHeartbeat = time();
                 }
 
-                sleep(1);
+                sleep(2);
             }
         }, 200, [
             'Content-Type' => 'text/event-stream',

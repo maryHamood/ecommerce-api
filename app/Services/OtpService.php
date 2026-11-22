@@ -19,20 +19,35 @@ class OtpService
 
     public function send(string $phone): array
     {
-        // ... (نفس كود منع التكرار 60 ثانية)
-
         $code = $this->generateCode();
 
-        $otp = Otp::create([
-            'phone'      => $phone,
-            'code'       => $code,
-            'expires_at' => now()->addSeconds(config('ultramsg.otp_ttl')),
-        ]);
+        DB::transaction(function () use ($phone, $code) {
+            $otp = Otp::where('phone', $phone)->lockForUpdate()->first();
+
+            if ($otp && $otp->updated_at->gt(now()->subSeconds(60))) {
+                throw ValidationException::withMessages([
+                    'phone' => ['Please wait 60 seconds before requesting a new OTP.'],
+                ]);
+            }
+
+            if ($otp) {
+                $otp->update([
+                    'code' => Hash::make($code),
+                    'expires_at' => now()->addSeconds(config('ultramsg.otp_ttl')),
+                ]);
+            } else {
+                Otp::create([
+                    'phone' => $phone,
+                    'code' => Hash::make($code),
+                    'expires_at' => now()->addSeconds(config('ultramsg.otp_ttl')),
+                ]);
+            }
+        });
 
         $result = $this->sendViaWhatsApp($phone, $code);
 
         if ($result === self::SEND_REJECTED) {
-            $otp->delete();
+            $this->invalidateSentCode($phone);
             throw ValidationException::withMessages([
                 'phone' => ['Failed to send OTP. Please try again later.'],
             ]);
@@ -43,33 +58,33 @@ class OtpService
 
     public function resend(string $phone): array
     {
-        $existing = Otp::where('phone', $phone)->first();
+        $code = $this->generateCode();
 
-        if (! $existing) {
-            throw ValidationException::withMessages([
-                'phone' => ['No pending registration. Please register first.'],
+        DB::transaction(function () use ($phone, $code) {
+            $existing = Otp::where('phone', $phone)->lockForUpdate()->first();
+
+            if (! $existing) {
+                throw ValidationException::withMessages([
+                    'phone' => ['No pending registration. Please register first.'],
+                ]);
+            }
+
+            if ($existing->updated_at->gt(now()->subSeconds(60))) {
+                throw ValidationException::withMessages([
+                    'phone' => ['Please wait 60 seconds before requesting a new OTP.'],
+                ]);
+            }
+
+            $existing->update([
+                'code' => Hash::make($code),
+                'expires_at' => now()->addSeconds(config('ultramsg.otp_ttl')),
             ]);
-        }
+        });
 
-        if ($existing->updated_at->gt(now()->subSeconds(60))) {
-            throw ValidationException::withMessages([
-                'phone' => ['Please wait 60 seconds before requesting a new OTP.'],
-            ]);
-        }
+        $result = $this->sendViaWhatsApp($phone, $code);
 
-        $previousCode = $existing->code;
-        $newCode      = $this->generateCode();
-
-        $existing->update([
-            'code'       => $newCode,
-            'expires_at' => now()->addSeconds(config('ultramsg.otp_ttl')),
-        ]);
-
-        $result = $this->sendViaWhatsApp($phone, $newCode);
-
-        // رفض صريح → أعد الكود القديم (المستخدم قد يكون لديه)
         if ($result === self::SEND_REJECTED) {
-            $existing->update(['code' => $previousCode]);
+            $this->invalidateSentCode($phone);
             throw ValidationException::withMessages([
                 'phone' => ['Failed to send OTP. Please try again later.'],
             ]);
@@ -80,25 +95,31 @@ class OtpService
 
     public function verify(string $phone, string $code): void
     {
-        DB::transaction(function () use ($phone, $code) {
+        $expired = false;
+
+        DB::transaction(function () use ($phone, $code, &$expired) {
             $otp = Otp::where('phone', $phone)->lockForUpdate()->first();
 
             if (! $otp) {
                 throw ValidationException::withMessages(['phone' => ['No pending registration.']]);
             }
 
-            if (! hash_equals($otp->code, $code)) {
+            if ($otp->expires_at->isPast()) {
+                $otp->delete();
+                $expired = true;
+                return;
+            }
+
+            if (! Hash::check($code, $otp->code)) {
                 throw ValidationException::withMessages(['code' => ['Invalid OTP.']]);
             }
 
-            if ($otp->expires_at->isPast()) {
-                $otp->delete();
-                throw ValidationException::withMessages(['code' => ['OTP has expired.']]);
-            }
-
-            // حذف الـ OTP بعد النجاح
             $otp->delete();
         });
+
+        if ($expired) {
+            throw ValidationException::withMessages(['code' => ['OTP has expired.']]);
+        }
     }
 
     private function generateCode(): string
@@ -177,5 +198,16 @@ class OtpService
         }
 
         return self::SEND_UNCERTAIN;
+    }
+
+    private function invalidateSentCode(string $phone): void
+    {
+        DB::transaction(function () use ($phone) {
+            $otp = Otp::where('phone', $phone)->lockForUpdate()->first();
+
+            if ($otp) {
+                $otp->delete();
+            }
+        });
     }
 }

@@ -191,38 +191,54 @@ class OrderController extends Controller
     ): JsonResponse {
         $newStatus = $request->validated('status');
 
-        if ($order->status === $newStatus) {
-            return ApiResponse::success(
-                $order,
-                'Order status is already set to ' . $newStatus . '.'
-            );
-        }
-
         try {
-            DB::transaction(function () use ($order, $newStatus) {
-                $order->update([
+            $updatedOrder = DB::transaction(function () use ($order, $newStatus) {
+                $lockedOrder = Order::query()
+                    ->whereKey($order->getKey())
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $currentStatus = $lockedOrder->status;
+
+                if ($currentStatus === $newStatus) {
+                    return $lockedOrder;
+                }
+
+                if (! $this->canTransitionOrderStatus($currentStatus, $newStatus)) {
+                    throw new \DomainException(
+                        'Invalid status transition from ' . $currentStatus . ' to ' . $newStatus . '.'
+                    );
+                }
+
+                $lockedOrder->update([
                     'status' => $newStatus,
                 ]);
 
-                // Preserve the existing database notification.
                 $this->notificationSender->send(
-                    (int) $order->user_id,
-                    'Your order #' . $order->id . ' is now ' . $newStatus . '.'
+                    (int) $lockedOrder->user_id,
+                    'Your order #' . $lockedOrder->id . ' is now ' . $newStatus . '.'
                 );
 
-                // Record the status event atomically with the status update.
                 $this->outboxService->record(
                     'OrderStatusChanged',
                     'Order',
-                    (int) $order->id,
+                    (int) $lockedOrder->id,
                     [
-                        'order_id' => (int) $order->id,
-                        'user_id' => (int) $order->user_id,
+                        'order_id' => (int) $lockedOrder->id,
+                        'user_id' => (int) $lockedOrder->user_id,
                         'status' => $newStatus,
                     ]
                 );
+
+                return $lockedOrder;
             });
 
+        } catch (\DomainException $e) {
+            return ApiResponse::error(
+                'Invalid status transition.',
+                ['status' => [$e->getMessage()]],
+                422
+            );
         } catch (Throwable $e) {
             Log::error('Order status update failed.', [
                 'order_id' => $order->id,
@@ -232,11 +248,32 @@ class OrderController extends Controller
             return ApiResponse::error('Server Error', null, 500);
         }
 
-        $order->refresh();
+        $updatedOrder->refresh();
+
+        if ($updatedOrder->status === $newStatus
+            && $order->status === $newStatus) {
+            return ApiResponse::success(
+                $updatedOrder,
+                'Order status is already set to ' . $newStatus . '.'
+            );
+        }
 
         return ApiResponse::success(
-            $order,
+            $updatedOrder,
             'Order status updated successfully.'
         );
+    }
+
+    private function canTransitionOrderStatus(string $currentStatus, string $newStatus): bool
+    {
+        $allowedTransitions = [
+            'pending' => ['confirmed', 'shipped', 'cancelled'],
+            'confirmed' => ['shipped', 'delivered', 'cancelled'],
+            'shipped' => ['delivered', 'cancelled'],
+            'delivered' => [],
+            'cancelled' => [],
+        ];
+
+        return in_array($newStatus, $allowedTransitions[$currentStatus] ?? [], true);
     }
 }

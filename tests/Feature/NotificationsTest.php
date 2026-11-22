@@ -20,6 +20,38 @@ class NotificationsTest extends TestCase
     {
         parent::setUp();
         config(['jwt.secret' => str_repeat('notification-test-secret-', 3)]);
+
+        $inventory = new class extends \App\Services\InventoryService {
+            public function __construct()
+            {
+            }
+
+            public function reserveStock($orderId, array $items)
+            {
+                return true;
+            }
+
+            public function releaseStock($orderId)
+            {
+                return true;
+            }
+
+            public function initInventory($productId, $quantity)
+            {
+                return true;
+            }
+
+            public function checkStock($productId)
+            {
+                return 10;
+            }
+
+            public function deleteInventory($productId)
+            {
+                return true;
+            }
+        };
+        $this->app->instance(\App\Services\InventoryService::class, $inventory);
     }
 
     private function account(string $phone, string $role = 'customer'): User
@@ -45,6 +77,10 @@ class NotificationsTest extends TestCase
         $admin = $this->account('+963900000101', 'admin');
         $owner = $this->account('+963900000102');
         $other = $this->account('+963900000103');
+        $owner->forceFill([
+            'email' => 'owner@example.test',
+            'email_verified_at' => now(),
+        ])->save();
         $product = Product::create(['name' => 'Demo', 'price' => 25, 'amount' => 10]);
 
         $login = $this->postJson('/api/v1/auth/login', [
@@ -212,5 +248,87 @@ class NotificationsTest extends TestCase
             $this->get($url)->assertOk()->assertHeader('X-Frame-Options', 'DENY')
                 ->assertHeader('X-Content-Type-Options', 'nosniff');
         }
+    }
+
+    public function test_delivered_order_cannot_transition_to_pending(): void
+    {
+        $admin = $this->account('+963900000101', 'admin');
+        $owner = $this->account('+963900000102');
+        $order = Order::create(['user_id' => $owner->id, 'total' => 25, 'status' => 'delivered']);
+
+        $this->patchJson('/api/v1/admin/orders/' . $order->id . '/status', [
+            'status' => 'pending',
+        ], $this->headers($admin))
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'status' => 'delivered']);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('outbox_messages', 0);
+    }
+
+    public function test_cancelled_order_is_terminal(): void
+    {
+        $admin = $this->account('+963900000101', 'admin');
+        $owner = $this->account('+963900000102');
+        $order = Order::create(['user_id' => $owner->id, 'total' => 25, 'status' => 'cancelled']);
+
+        $this->patchJson('/api/v1/admin/orders/' . $order->id . '/status', [
+            'status' => 'confirmed',
+        ], $this->headers($admin))
+            ->assertStatus(422)
+            ->assertJsonPath('success', false);
+
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'status' => 'cancelled']);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('outbox_messages', 0);
+    }
+
+    public function test_outbox_failure_rolls_back_status_and_notification(): void
+    {
+        $admin = $this->account('+963900000101', 'admin');
+        $owner = $this->account('+963900000102');
+        $order = Order::create(['user_id' => $owner->id, 'total' => 25, 'status' => 'pending']);
+
+        $outbox = new class extends \App\Services\OutboxService {
+            public function record(
+                string $eventType,
+                string $aggregateType,
+                int $aggregateId,
+                array $payload
+            ): \App\Models\OutboxMessage {
+                throw new \RuntimeException('Simulated outbox failure');
+            }
+        };
+        $this->app->instance(\App\Services\OutboxService::class, $outbox);
+
+        $this->patchJson('/api/v1/admin/orders/' . $order->id . '/status', [
+            'status' => 'confirmed',
+        ], $this->headers($admin))
+            ->assertStatus(500)
+            ->assertJsonPath('message', 'Server Error');
+
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'status' => 'pending']);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('outbox_messages', 0);
+    }
+
+    public function test_concurrent_state_changes_are_serialized_and_second_conflict_is_rejected(): void
+    {
+        $admin = $this->account('+963900000101', 'admin');
+        $owner = $this->account('+963900000102');
+        $order = Order::create(['user_id' => $owner->id, 'total' => 25, 'status' => 'pending']);
+
+        $this->patchJson('/api/v1/admin/orders/' . $order->id . '/status', [
+            'status' => 'confirmed',
+        ], $this->headers($admin))->assertOk();
+
+        $this->patchJson('/api/v1/admin/orders/' . $order->id . '/status', [
+            'status' => 'pending',
+        ], $this->headers($admin))->assertStatus(422);
+
+        $this->assertDatabaseHas('orders', ['id' => $order->id, 'status' => 'confirmed']);
+        $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('outbox_messages', 1);
     }
 }

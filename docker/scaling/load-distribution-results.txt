@@ -1,0 +1,61 @@
+SCALABILITY - LOAD DISTRIBUTION TEST
+
+Test Tool: Apache JMeter
+Endpoint: GET /api/v1/auth/me
+Total Requests: 500
+Successful Requests: 500
+Failed Requests: 0
+Error Rate: 0%
+
+Load Balancer: Nginx
+Strategy: Round Robin
+
+Distribution:
+app1 (172.25.0.17): 167 requests (33.4%)
+app2 (172.25.0.18): 167 requests (33.4%)
+app3 (172.25.0.16): 166 requests (33.2%)
+
+Result: PASS
+The 500 requests were distributed almost equally across
+the three application instances.
+
+========================================
+FAILOVER UNDER LOAD TEST
+========================================
+
+Tool: Apache JMeter
+Threads: 50
+Ramp-up: 20 seconds
+Loop Count: 10
+Total Requests: 500
+Endpoint: /api/v1/auth/me?test=failover-20261123
+
+JMeter Results:
+Successful Requests: 500
+Failed Requests: 0
+Error Rate: 0%
+
+Nginx Results:
+Total Logged Requests: 500
+HTTP 200 Responses: 500
+
+Final Upstream Distribution:
+172.25.0.16:80 = 248 (49.6%)
+172.25.0.17:80 = 247 (49.4%)
+172.25.0.18:80 = 5 (1.0%)
+
+Failover Evidence:
+Connection Refused Events: 2
+Retried Requests: 2
+Both Retried Requests Completed with HTTP 200.
+
+Conclusion:
+PASS - Nginx successfully retried requests after connection
+failures to app2, and all 500 requests completed successfully.
+
+Note:
+The test confirms successful request recovery during the
+app2 interruption. It does not establish that app2 remained
+offline for the entire test duration.
+
+========================================
