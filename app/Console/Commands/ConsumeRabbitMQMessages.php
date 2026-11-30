@@ -9,6 +9,7 @@ use App\Services\RabbitMQ\Handlers\OrderStatusChangedCustomerHandler;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use PhpAmqpLib\Message\AMQPMessage;
 use Throwable;
 use VladimirYuldashev\LaravelQueueRabbitMQ\Queue\Connection\ConnectionFactory;
@@ -78,6 +79,9 @@ class ConsumeRabbitMQMessages extends Command
                 ): void {
                     $tag = $message->getDeliveryTag();
 
+                    $eventId = null;
+                    $correlationId = null;
+
                     try {
                         $envelope = json_decode(
                             $message->getBody(),
@@ -99,6 +103,30 @@ class ConsumeRabbitMQMessages extends Command
                         }
 
                         $eventId = (string) $envelope['event_id'];
+
+                        $correlationId = $envelope['correlation_id'] ?? null;
+
+                        if (
+                            !is_string($correlationId) ||
+                            !preg_match(
+                                '/^[A-Za-z0-9._-]{1,100}$/D',
+                                $correlationId
+                            )
+                        ) {
+                            $correlationId = (string) Str::uuid();
+
+                            Log::channel('observability')->warning(
+                                'rabbitmq_message_missing_correlation_id',
+                                [
+                                    'queue' => $queue,
+                                    'event_id' => $eventId,
+                                    'correlation_id' => $correlationId,
+                                ]
+                            );
+                        }
+
+                        $envelope['correlation_id'] = $correlationId;
+
                         $eventType = (string) $envelope['event_type'];
                         $payload = $envelope['payload'];
 
@@ -114,21 +142,36 @@ class ConsumeRabbitMQMessages extends Command
                         }
 
                         $handler = app($definition['handler']);
-                        $handler->handle($eventId, $payload);
+
+                        $handler->handle(
+                            $eventId,
+                            $payload,
+                            $correlationId
+                        );
 
                         $channel->basic_ack($tag);
-                    } catch (Throwable $e) {
-                        Log::error('RabbitMQ consumer processing failed.', [
-                            'queue' => $queue,
-                            'error' => $e->getMessage(),
-                        ]);
 
-                        /*
-                         * حماية الرسائل التالفة:
-                         * إذا لم يكن محتوى الرسالة JSON صالحاً،
-                         * نرفضها دون إعادة وضعها في الطابور،
-                         * حتى لا تدخل في حلقة إعادة المحاولة إلى ما لا نهاية.
-                         */
+                        Log::channel('observability')->info(
+                            'rabbitmq_message_processed',
+                            [
+                                'queue' => $queue,
+                                'consumer' => $definition['consumer'],
+                                'event_id' => $eventId,
+                                'correlation_id' => $correlationId,
+                                'status' => 'completed',
+                            ]
+                        );
+                    } catch (Throwable $e) {
+                        Log::channel('observability')->error(
+                            'rabbitmq_consumer_processing_failed',
+                            [
+                                'queue' => $queue,
+                                'event_id' => $eventId,
+                                'correlation_id' => $correlationId,
+                                'error' => $e->getMessage(),
+                            ]
+                        );
+
                         $checkEnvelope = json_decode(
                             $message->getBody(),
                             true
@@ -137,13 +180,42 @@ class ConsumeRabbitMQMessages extends Command
                         if (!is_array($checkEnvelope)) {
                             $channel->basic_reject($tag, false);
 
-                            Log::error(
-                                'Malformed RabbitMQ message moved to DLQ.',
-                                ['queue' => $queue]
+                            Log::channel('observability')->error(
+                                'rabbitmq_malformed_message_moved_to_dlq',
+                                [
+                                    'queue' => $queue,
+                                    'event_id' => $eventId,
+                                    'correlation_id' => $correlationId,
+                                ]
                             );
 
                             return;
                         }
+
+                        if (
+                            !is_string($correlationId) ||
+                            !preg_match(
+                                '/^[A-Za-z0-9._-]{1,100}$/D',
+                                $correlationId
+                            )
+                        ) {
+                            $existingCorrelationId =
+                                $checkEnvelope['correlation_id'] ?? null;
+
+                            if (
+                                is_string($existingCorrelationId) &&
+                                preg_match(
+                                    '/^[A-Za-z0-9._-]{1,100}$/D',
+                                    $existingCorrelationId
+                                )
+                            ) {
+                                $correlationId = $existingCorrelationId;
+                            } else {
+                                $correlationId = (string) Str::uuid();
+                            }
+                        }
+
+                        $checkEnvelope['correlation_id'] = $correlationId;
 
                         try {
                             $retryCount = (int) (
@@ -164,29 +236,35 @@ class ConsumeRabbitMQMessages extends Command
 
                                 $channel->basic_ack($tag);
 
-                                Log::warning(
-                                    'RabbitMQ message sent to retry queue.',
+                                Log::channel('observability')->warning(
+                                    'rabbitmq_message_sent_to_retry',
                                     [
                                         'queue' => $queue,
+                                        'event_id' => $eventId,
+                                        'correlation_id' => $correlationId,
                                         'retry_count' => $retryCount + 1,
                                     ]
                                 );
                             } else {
                                 $channel->basic_reject($tag, false);
 
-                                Log::error(
-                                    'RabbitMQ message moved to DLQ.',
+                                Log::channel('observability')->error(
+                                    'rabbitmq_message_moved_to_dlq',
                                     [
                                         'queue' => $queue,
+                                        'event_id' => $eventId,
+                                        'correlation_id' => $correlationId,
                                         'retry_count' => $retryCount,
                                     ]
                                 );
                             }
                         } catch (Throwable $retryError) {
-                            Log::critical(
-                                'RabbitMQ retry publishing failed.',
+                            Log::channel('observability')->critical(
+                                'rabbitmq_retry_publishing_failed',
                                 [
                                     'queue' => $queue,
+                                    'event_id' => $eventId,
+                                    'correlation_id' => $correlationId,
                                     'error' => $retryError->getMessage(),
                                 ]
                             );
@@ -208,10 +286,13 @@ class ConsumeRabbitMQMessages extends Command
         } catch (Throwable $e) {
             $this->error('Consumer stopped: ' . $e->getMessage());
 
-            Log::error('RabbitMQ consumer stopped.', [
-                'queue' => $queue,
-                'error' => $e->getMessage(),
-            ]);
+            Log::channel('observability')->error(
+                'rabbitmq_consumer_stopped',
+                [
+                    'queue' => $queue,
+                    'error' => $e->getMessage(),
+                ]
+            );
 
             return self::FAILURE;
         } finally {

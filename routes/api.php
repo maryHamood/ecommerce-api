@@ -44,6 +44,17 @@ Route::prefix('v1')->group(function () {
     // Public products
     Route::get('/products', [ProductController::class, 'index']);
     Route::get('/products/{product}', [ProductController::class, 'show']);
+    // Temporary Least Connections test
+    Route::get('/test/slow', function () {
+        $instance = gethostname();
+
+        sleep(5);
+
+        return response()->json([
+            'instance' => $instance,
+            'message' => 'Slow request completed',
+        ]);
+    });
 
     // Customer routes
     Route::middleware(['auth:api', 'role:customer'])->group(function () {

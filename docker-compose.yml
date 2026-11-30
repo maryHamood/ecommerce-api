@@ -145,7 +145,7 @@ services:
       - inventory_data:/var/lib/mysql
     networks:
       ecommerce_network:
-        ipv4_address: 172.25.0.11
+        ipv4_address: 172.25.0.19
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${INVENTORY_DB_PASSWORD}"]
       interval: 5s

@@ -21,13 +21,36 @@ class InventoryService
         ]);
     }
 
+    /**
+     * Get the current request Correlation ID
+     * and forward it through gRPC metadata.
+     */
+    private function grpcMetadata(): array
+    {
+        if (!app()->bound('request')) {
+            return [];
+        }
+
+        $correlationId = request()->attributes->get('correlation_id');
+
+        if (!is_string($correlationId) || $correlationId === '') {
+            return [];
+        }
+
+        return [
+            'x-correlation-id' => [$correlationId],
+        ];
+    }
+
     public function initInventory($productId, $quantity)
     {
         $request = new InitRequest();
         $request->setProductId((string) $productId);
         $request->setInitialQuantity($quantity);
 
-        list($response, $status) = $this->client->InitInventory($request)->wait();
+        list($response, $status) = $this->client
+            ->InitInventory($request, $this->grpcMetadata())
+            ->wait();
 
         if ($status->code !== \Grpc\STATUS_OK) {
             throw new \RuntimeException(
@@ -44,18 +67,24 @@ class InventoryService
         $request->setOrderId((string) $orderId);
 
         $grpcItems = [];
+
         foreach ($items as $item) {
             $grpcItem = new Item();
             $grpcItem->setProductId((string) $item['product_id']);
             $grpcItem->setQuantity($item['quantity']);
             $grpcItems[] = $grpcItem;
         }
+
         $request->setItems($grpcItems);
 
-        list($response, $status) = $this->client->ReserveStock($request)->wait();
+        list($response, $status) = $this->client
+            ->ReserveStock($request, $this->grpcMetadata())
+            ->wait();
 
         if ($status->code !== \Grpc\STATUS_OK) {
-            throw new \RuntimeException('gRPC connection failed: ' . ($status->details ?? 'unknown error'));
+            throw new \RuntimeException(
+                'gRPC connection failed: ' . ($status->details ?? 'unknown error')
+            );
         }
 
         return $response ? $response->getSuccess() : false;
@@ -66,7 +95,9 @@ class InventoryService
         $request = new ReleaseRequest();
         $request->setOrderId((string) $orderId);
 
-        list($response, $status) = $this->client->ReleaseStock($request)->wait();
+        list($response, $status) = $this->client
+            ->ReleaseStock($request, $this->grpcMetadata())
+            ->wait();
 
         if ($status->code !== \Grpc\STATUS_OK) {
             throw new \RuntimeException(
@@ -82,7 +113,9 @@ class InventoryService
         $request = new StockRequest();
         $request->setProductId((string) $productId);
 
-        list($response, $status) = $this->client->CheckStock($request)->wait();
+        list($response, $status) = $this->client
+            ->CheckStock($request, $this->grpcMetadata())
+            ->wait();
 
         if ($status->code !== \Grpc\STATUS_OK) {
             return 0;
@@ -96,7 +129,9 @@ class InventoryService
         $request = new \Inventory\DeleteRequest();
         $request->setProductId((string) $productId);
 
-        list($response, $status) = $this->client->DeleteInventory($request)->wait();
+        list($response, $status) = $this->client
+            ->DeleteInventory($request, $this->grpcMetadata())
+            ->wait();
 
         if ($status->code !== \Grpc\STATUS_OK) {
             throw new \RuntimeException(

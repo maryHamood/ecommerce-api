@@ -11,6 +11,7 @@ class OutboxMessage extends Model
         'event_type',
         'aggregate_type',
         'aggregate_id',
+        'correlation_id',
         'payload',
         'status',
         'attempts',

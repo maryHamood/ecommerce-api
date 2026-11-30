@@ -1,6 +1,5 @@
 <?php
 
-
 namespace App\Services\RabbitMQ\Handlers;
 
 use App\Models\ProcessedEvent;
@@ -9,8 +8,11 @@ use Illuminate\Support\Facades\DB;
 
 class OrderStatusChangedCustomerHandler
 {
-    public function handle(string $eventId, array $payload): void
-    {
+    public function handle(
+        string $eventId,
+        array $payload,
+        string $correlationId
+    ): void {
         $inbox = DB::transaction(function () use ($eventId) {
             $record = ProcessedEvent::firstOrCreate(
                 ['consumer_name' => 'customer', 'event_id' => $eventId],
@@ -67,11 +69,19 @@ class OrderStatusChangedCustomerHandler
             throw new \RuntimeException('Invalid order status event payload.');
         }
 
-        DB::transaction(function () use ($inbox, $eventId, $orderId, $userId, $status) {
+        DB::transaction(function () use (
+            $inbox,
+            $eventId,
+            $orderId,
+            $userId,
+            $status,
+            $correlationId
+        ) {
             RealtimeEvent::firstOrCreate(
                 ['event_id' => $eventId],
                 [
                     'event_type' => 'order.status_changed',
+                    'correlation_id' => $correlationId,
                     'order_id' => $orderId,
                     'user_id' => $userId,
                     'payload' => [

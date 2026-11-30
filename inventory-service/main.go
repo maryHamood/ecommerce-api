@@ -1,18 +1,20 @@
-
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
+	"time"
 
 	pb "inventory-service/protos"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -38,11 +40,53 @@ type server struct {
 }
 
 var (
-	ErrInsufficientStock = errors.New("insufficient stock")
+	ErrInsufficientStock   = errors.New("insufficient stock")
 	ErrReservationConflict = errors.New("reservation conflicts with existing reservation")
-	ErrActiveReservation = errors.New("product has active reservations")
-	ErrInventoryNotFound = errors.New("inventory not found")
+	ErrActiveReservation   = errors.New("product has active reservations")
+	ErrInventoryNotFound   = errors.New("inventory not found")
 )
+
+var jsonLogger = log.New(os.Stdout, "", 0)
+
+// correlationLoggingInterceptor logs every incoming gRPC request
+// with its Correlation ID in JSON format.
+func correlationLoggingInterceptor(
+	ctx context.Context,
+	req interface{},
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (interface{}, error) {
+
+	startedAt := time.Now()
+
+	correlationID := ""
+
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		values := md.Get("x-correlation-id")
+
+		if len(values) > 0 {
+			correlationID = values[0]
+		}
+	}
+
+	response, err := handler(ctx, req)
+
+	logEntry := map[string]interface{}{
+		"message":        "grpc_request",
+		"correlation_id": correlationID,
+		"method":         info.FullMethod,
+		"status":         status.Code(err).String(),
+		"duration_ms":    float64(time.Since(startedAt).Microseconds()) / 1000,
+	}
+
+	jsonData, marshalErr := json.Marshal(logEntry)
+
+	if marshalErr == nil {
+		jsonLogger.Println(string(jsonData))
+	}
+
+	return response, err
+}
 
 func operation(success bool, message string) *pb.OperationResponse {
 	return &pb.OperationResponse{
@@ -246,8 +290,9 @@ func (s *server) ReleaseStock(ctx context.Context, req *pb.ReleaseRequest) (*pb.
 
 		for _, reservation := range reservations {
 			result := tx.Model(&Inventory{}).
-                Where("product_id = ?", reservation.ProductID).
-                UpdateColumn("amount", gorm.Expr("amount + ?", reservation.Quantity))
+				Where("product_id = ?", reservation.ProductID).
+				UpdateColumn("amount", gorm.Expr("amount + ?", reservation.Quantity))
+
 			if result.Error != nil {
 				return result.Error
 			}
@@ -304,7 +349,9 @@ func main() {
 		log.Fatalf("Failed to listen: %v", err)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(correlationLoggingInterceptor),
+	)
 
 	pb.RegisterInventoryServiceServer(grpcServer, &server{db: db})
 

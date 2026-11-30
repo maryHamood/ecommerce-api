@@ -24,10 +24,19 @@ class PublishOutboxMessages extends Command
 
         for ($i = 0; $i < $limit; $i++) {
             $messageId = null;
+            $eventId = null;
+            $correlationId = null;
+            $routingKey = null;
 
             try {
                 $result = DB::transaction(
-                    function () use ($publisher, &$messageId) {
+                    function () use (
+                        $publisher,
+                        &$messageId,
+                        &$eventId,
+                        &$correlationId,
+                        &$routingKey
+                    ) {
                         $message = OutboxMessage::where('status', 'pending')
                             ->where(function ($query) {
                                 $query->whereNull('available_at')
@@ -42,6 +51,8 @@ class PublishOutboxMessages extends Command
                         }
 
                         $messageId = $message->id;
+                        $eventId = $message->event_id;
+                        $correlationId = $message->correlation_id;
 
                         $routingKey = match ($message->event_type) {
                             'OrderCreated' => 'order.created',
@@ -59,6 +70,7 @@ class PublishOutboxMessages extends Command
                                 'event_type' => $message->event_type,
                                 'aggregate_type' => $message->aggregate_type,
                                 'aggregate_id' => $message->aggregate_id,
+                                'correlation_id' => $message->correlation_id,
                                 'payload' => $message->payload,
                             ], JSON_THROW_ON_ERROR)
                         );
@@ -79,6 +91,17 @@ class PublishOutboxMessages extends Command
                 }
 
                 $published++;
+
+                Log::channel('observability')->info(
+                    'outbox_message_published',
+                    [
+                        'message_id' => $messageId,
+                        'event_id' => $eventId,
+                        'correlation_id' => $correlationId,
+                        'routing_key' => $routingKey,
+                        'status' => 'published',
+                    ]
+                );
             } catch (Throwable $e) {
                 $failed++;
 
@@ -86,10 +109,16 @@ class PublishOutboxMessages extends Command
                     'Outbox publishing failed: ' . $e->getMessage()
                 );
 
-                Log::error('Outbox publishing failed.', [
-                    'message_id' => $messageId,
-                    'error' => $e->getMessage(),
-                ]);
+                Log::channel('observability')->error(
+                    'outbox_message_publish_failed',
+                    [
+                        'message_id' => $messageId,
+                        'event_id' => $eventId,
+                        'correlation_id' => $correlationId,
+                        'routing_key' => $routingKey,
+                        'error' => $e->getMessage(),
+                    ]
+                );
 
                 // Record the failure outside the failed transaction.
                 try {
@@ -118,10 +147,12 @@ class PublishOutboxMessages extends Command
                                 'available_at' => now()->addSeconds($delay),
                             ]);
 
-                            Log::warning(
-                                'Outbox message scheduled for retry.',
+                            Log::channel('observability')->warning(
+                                'outbox_message_retry_scheduled',
                                 [
                                     'message_id' => $messageId,
+                                    'event_id' => $eventId,
+                                    'correlation_id' => $correlationId,
                                     'attempts' => $nextAttempt,
                                     'retry_after_seconds' => $delay,
                                 ]
@@ -129,10 +160,12 @@ class PublishOutboxMessages extends Command
                         }
                     }
                 } catch (Throwable $recordError) {
-                    Log::critical(
-                        'Failed to record Outbox publishing failure.',
+                    Log::channel('observability')->critical(
+                        'outbox_message_retry_record_failed',
                         [
                             'message_id' => $messageId,
+                            'event_id' => $eventId,
+                            'correlation_id' => $correlationId,
                             'error' => $recordError->getMessage(),
                         ]
                     );
